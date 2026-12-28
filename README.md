@@ -86,7 +86,7 @@ npm run test:ui
 | 连接与基础操作 | [用户指南](docs/user-guide.md)、[厂商接入](docs/cloud-providers.md) |
 | 标签、版本和元数据 | [对象标签](docs/object-tags.md)、[版本与恢复](docs/object-versions.md)、[对象管理](docs/object-management.md) |
 | 续传、目录与本地文件 | [断点续传](docs/resumable-upload.md)、[目录交付](docs/directory-delivery.md)、[任务文件](docs/task-files.md) |
-| UI 到 SDK / SQLite 的调用链 | [架构与维护](docs/architecture.md)、[工作台](docs/ui.md) |
+| UI 到 SDK / SQLite 的调用链 | [代码阅读地图](docs/code-reading-map.md)、[架构与维护](docs/architecture.md)、[工作台](docs/ui.md) |
 | 测试与发布 | [功能验证](docs/verification.md)、[发布前验收](docs/release-acceptance.md)、[桌面打包](docs/desktop-packaging.md) |
 
 ## 参与和许可

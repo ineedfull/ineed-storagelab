@@ -508,3 +508,7 @@ export function createService({
     },
   };
 }
+// Native application service boundary. IPC handlers call this module, which
+// captures a connection snapshot and delegates to S3/provider/transfer modules.
+// UI-facing methods return serializable results only and never expose SDK
+// clients, streams, credentials or store handles to the renderer.

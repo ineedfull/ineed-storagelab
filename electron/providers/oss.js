@@ -1,3 +1,6 @@
+// Alibaba OSS adapter. Public service methods are assembled by providers/client.js.
+// This file translates the common object-storage commands to the official OSS
+// SDK and normalizes errors. It must not own renderer state or SQLite writes.
 import OSS from "ali-oss";
 import { parse as parseUrl } from "node:url";
 import http from "node:http";
@@ -5,53 +8,11 @@ import https from "node:https";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { watchDownloadIdle } from "./download-idle.js";
+import { buildXml, unsupported } from "./oss/encoding.js";
+import { normalizeResponse } from "./oss/responseMapping.js";
+import { metadataHeaders } from "./oss/schema.js";
 const require = createRequire(import.meta.url);
 const urllib = require("urllib");
-const array = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
-const xmlEscape = (v) => {
-  const text = String(v);
-  for (const character of text) {
-    const cp = character.codePointAt(0);
-    if (!(
-      cp === 9 ||
-      cp === 10 ||
-      cp === 13 ||
-      (cp >= 0x20 && cp <= 0xd7ff) ||
-      (cp >= 0xe000 && cp <= 0xfffd) ||
-      (cp >= 0x10000 && cp <= 0x10ffff)
-    ))
-      throw unsupported("XML 1.0 character");
-  }
-  return text.replace(
-    /[<>&"'\r]/g,
-    (c) =>
-      ({
-        "<": "&lt;",
-        ">": "&gt;",
-        "&": "&amp;",
-        '"': "&quot;",
-        "'": "&apos;",
-        "\r": "&#13;",
-      })[c],
-  );
-};
-const xml = (name, value) =>
-  `<${name}>${
-    Array.isArray(value)
-      ? value.map((v) => xml(name, v)).join("")
-      : value && typeof value === "object"
-        ? Object.entries(value)
-            .map(([k, v]) =>
-              Array.isArray(v) ? v.map((x) => xml(k, x)).join("") : xml(k, v),
-            )
-            .join("")
-        : xmlEscape(value ?? "")
-  }</${name}>`;
-const unsupported = (field) =>
-  Object.assign(new Error(`OSS does not support ${field}.`), {
-    name: "NotImplemented",
-    code: "NotImplemented",
-  });
 function normalized(e) {
   const status = e?.status || e?.statusCode || e?.$metadata?.httpStatusCode;
   const statusCode = {
@@ -81,15 +42,6 @@ function normalized(e) {
     },
   );
 }
-const metadataHeaders = {
-  ContentType: "content-type",
-  ContentLength: "content-length",
-  CacheControl: "cache-control",
-  ContentDisposition: "content-disposition",
-  ContentEncoding: "content-encoding",
-  ContentLanguage: "content-language",
-  Expires: "expires",
-};
 const allowed = {
   ListBuckets: ["MaxBuckets", "ContinuationToken", "Prefix"],
   ListObjectsV2: [
@@ -288,7 +240,7 @@ export function createOssClient(
               if (v !== undefined) p.query[k] = v;
             };
             const doc = (r, v) => {
-              p.content = xml(r, v);
+              p.content = buildXml(r, v);
               p.mime = "application/xml";
               p.headers["content-type"] = "application/xml";
             };
@@ -468,112 +420,18 @@ export function createOssClient(
             }
             p.xmlResponse = !!root;
             const r = await sdk.request(p);
-            const d = r.data ?? {};
-            if (d.Code) throw { code: d.Code, status: r.status };
-            const h = r.headers ?? r.res?.headers ?? {};
-            const out = {
-              $metadata: { httpStatusCode: r.status },
-              ETag: h.etag,
-              VersionId: h["x-oss-version-id"],
-              DeleteMarker: h["x-oss-delete-marker"] === "true",
-            };
-            if (name === "GetObject" || name === "HeadObject") {
-              Object.assign(out, {
-                ContentLength:
-                  h["content-length"] === undefined
-                    ? undefined
-                    : Number(h["content-length"]),
-                ContentType: h["content-type"],
-                LastModified: h["last-modified"]
-                  ? new Date(h["last-modified"])
-                  : undefined,
-                StorageClass: h["x-oss-storage-class"],
-                ContentRange: h["content-range"],
-                Metadata: Object.fromEntries(
-                  Object.entries(h)
-                    .filter(([k]) => k.startsWith("x-oss-meta-"))
-                    .map(([k, v]) => [k.slice(11), v]),
-                ),
-              });
-              for (const [k, v] of Object.entries(metadataHeaders))
-                if (!["ContentType", "ContentLength"].includes(k))
-                  out[k] = h[v];
-              if (name === "GetObject") {
-                out.Body = r.res;
-                state.body = r.res;
-                state.idleCleanup = watchDownloadIdle(state.body, timeout, () =>
-                  terminate({ name: "TimeoutError" }),
-                );
-                if (state.idleCleanup) clearTimeout(deadline);
-                state.body.once("close", clean);
-                state.body.once("end", clean);
-                state.body.once("error", clean);
-              }
+            const out = normalizeResponse(name, r);
+            if (name === "GetObject") {
+              out.Body = r.res;
+              state.body = r.res;
+              state.idleCleanup = watchDownloadIdle(state.body, timeout, () =>
+                terminate({ name: "TimeoutError" }),
+              );
+              if (state.idleCleanup) clearTimeout(deadline);
+              state.body.once("close", clean);
+              state.body.once("end", clean);
+              state.body.once("error", clean);
             }
-            const entries = (v) =>
-              array(v).map((o) => ({
-                ...o,
-                ...(o.Size !== undefined ? { Size: Number(o.Size) } : {}),
-                ...(o.PartNumber !== undefined
-                  ? { PartNumber: Number(o.PartNumber) }
-                  : {}),
-                ...(o.IsLatest !== undefined
-                  ? { IsLatest: o.IsLatest === true || o.IsLatest === "true" }
-                  : {}),
-                ...(o.LastModified
-                  ? { LastModified: new Date(o.LastModified) }
-                  : {}),
-              }));
-            if (name === "ListBuckets")
-              Object.assign(out, {
-                Buckets: array(d.Buckets?.Bucket),
-                ContinuationToken: d.NextMarker,
-                IsTruncated: d.IsTruncated === true || d.IsTruncated === "true",
-              });
-            if (name === "ListObjectsV2")
-              Object.assign(out, {
-                Contents: entries(d.Contents),
-                CommonPrefixes: array(d.CommonPrefixes),
-                IsTruncated: d.IsTruncated === true || d.IsTruncated === "true",
-                NextContinuationToken: d.NextContinuationToken,
-              });
-            if (name === "ListObjectVersions")
-              Object.assign(out, {
-                Versions: entries(d.Version),
-                DeleteMarkers: entries(d.DeleteMarker),
-                CommonPrefixes: array(d.CommonPrefixes),
-                IsTruncated: d.IsTruncated === true || d.IsTruncated === "true",
-                NextKeyMarker: d.NextKeyMarker,
-                NextVersionIdMarker: d.NextVersionIdMarker,
-              });
-            if (name === "GetBucketVersioning") out.Status = d.Status;
-            if (name === "GetObjectTagging") out.TagSet = array(d.TagSet?.Tag);
-            if (name === "DeleteObjects")
-              Object.assign(out, {
-                Deleted: array(d.Deleted),
-                Errors: array(d.Error),
-              });
-            if (name === "CopyObject")
-              out.CopyObjectResult = {
-                ETag: d.ETag,
-                LastModified: d.LastModified
-                  ? new Date(d.LastModified)
-                  : undefined,
-              };
-            if (name === "CreateMultipartUpload") out.UploadId = d.UploadId;
-            if (name === "ListParts")
-              Object.assign(out, {
-                Parts: entries(d.Part),
-                IsTruncated: d.IsTruncated === true || d.IsTruncated === "true",
-                NextPartNumberMarker: d.NextPartNumberMarker,
-              });
-            if (name === "CompleteMultipartUpload")
-              Object.assign(out, {
-                ETag: d.ETag,
-                Location: d.Location,
-                Bucket: d.Bucket,
-                Key: d.Key,
-              });
             return out;
           }),
           aborted,

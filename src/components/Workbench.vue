@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, watchEffect, nextTick } from "vue";
+import { ref, watch, watchEffect } from "vue";
 import {
   Settings,
   CircleHelp,
@@ -27,80 +27,35 @@ import FeedbackBanner from "./FeedbackBanner.vue";
 import HelpHint from "./HelpHint.vue";
 import DirectoryDelivery from "./DirectoryDelivery.vue";
 import { bridge } from "../runtime/bridge.js";
+import { useWorkbenchObjectDialogs } from "../composables/useWorkbenchObjectDialogs.js";
 const m = useWorkbench(),
   modal = ref(""),
   editing = ref(),
   tab = ref("objects"),
   showDetails = ref(globalThis.innerWidth > 1100),
-  shareKind = ref("signed"),
-  expires = ref(900),
-  share = ref(null),
-  shareError = ref(""),
-  shareBusy = ref(false),
   removeBusy = ref(false),
   removeError = ref("");
-let shareVersion = 0;
-const versionContext = ref();
-const mutationContext = ref();
 const objectBrowser = ref();
+const {
+  shareKind,
+  expires,
+  share,
+  shareError,
+  shareBusy,
+  versionContext,
+  mutationContext,
+  mutationChanged,
+  closeMutation,
+  openMutation,
+  openVersions,
+  restored,
+  closeShare,
+  openShare,
+  generate,
+} = useWorkbenchObjectDialogs(m, modal, objectBrowser);
 watch(m.focused, (object) => {
   if (object) showDetails.value = true;
 });
-let mutationChanged;
-async function closeMutation() {
-  modal.value = "";
-  if (mutationChanged) {
-    const p = mutationChanged;
-    mutationChanged = undefined;
-    if (
-      m.connectionId.value === p.connectionId &&
-      m.bucket.value === p.bucket
-    ) {
-      await m.browse();
-      await nextTick();
-      objectBrowser.value?.focusRefresh();
-    }
-  }
-}
-function openMutation(kind) {
-  mutationChanged = undefined;
-  mutationContext.value = {
-    ...m.payload(),
-    key: m.focused.value.key,
-    kind,
-    provider: m.connection.value.provider,
-    connectionName: m.connection.value.name,
-    readOnly: m.connection.value.readOnly,
-  };
-  modal.value = "mutation";
-}
-function openVersions(key = "") {
-  versionContext.value = {
-    ...m.payload(),
-    key,
-    provider: m.connection.value.provider,
-    connectionName: m.connection.value.name,
-    readOnly: m.connection.value.readOnly,
-  };
-  modal.value = "versions";
-}
-function restored(p) {
-  if (m.connectionId.value === p.connectionId && m.bucket.value === p.bucket)
-    m.browse();
-}
-function closeShare() {
-  shareVersion++;
-  modal.value = "";
-  share.value = null;
-  shareBusy.value = false;
-}
-watch(
-  [m.connectionId, m.bucket, m.prefix, m.focused],
-  () => {
-    if (modal.value === "share") closeShare();
-  },
-  { flush: "sync" },
-);
 watchEffect(() => {
   document.documentElement.dataset.theme = m.settings.value.theme;
   document.documentElement.dataset.large = String(m.settings.value.largeText);
@@ -167,32 +122,6 @@ async function deletion() {
         .join("\n");
     await m.browse();
   } catch {}
-}
-function openShare() {
-  share.value = null;
-  shareError.value = "";
-  modal.value = "share";
-}
-async function generate() {
-  if (shareBusy.value) return;
-  shareBusy.value = true;
-  shareError.value = "";
-  const version = ++shareVersion;
-  share.value = null;
-  try {
-    const result = await m.action("shareObject", {
-      ...m.payload(),
-      key: m.focused.value.key,
-      expiresIn: Number(expires.value),
-      kind: shareKind.value,
-    });
-    if (version === shareVersion && modal.value === "share")
-      share.value = result;
-  } catch (e) {
-    if (version === shareVersion) shareError.value = e.message;
-  } finally {
-    if (version === shareVersion) shareBusy.value = false;
-  }
 }
 </script>
 <template>
